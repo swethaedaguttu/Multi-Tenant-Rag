@@ -1,0 +1,122 @@
+// Prisma schema for multi-tenant RAG system
+// pgvector is enabled via Unsupported("vector") type for raw SQL operations
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// TENANT — top-level isolation boundary
+// ─────────────────────────────────────────────
+model Tenant {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique // URL-safe identifier
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  users     User[]
+  documents Document[]
+
+  @@index([slug])
+  @@map("tenants")
+}
+
+// ─────────────────────────────────────────────
+// USER — belongs to exactly one tenant
+// ─────────────────────────────────────────────
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         UserRole @default(MEMBER)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Tenant isolation
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([email])
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  MEMBER
+}
+
+// ─────────────────────────────────────────────
+// DOCUMENT — PDF source file per tenant
+// ─────────────────────────────────────────────
+model Document {
+  id           String         @id @default(uuid())
+  fileName     String
+  originalName String
+  fileSize     Int
+  mimeType     String
+  status       DocumentStatus @default(PROCESSING)
+  pageCount    Int?
+  chunkCount   Int            @default(0)
+  uploadedBy   String         // userId
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  // Tenant isolation — always stored and queried
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  // Relations
+  chunks DocumentChunk[]
+
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("documents")
+}
+
+enum DocumentStatus {
+  PROCESSING
+  READY
+  FAILED
+}
+
+// ─────────────────────────────────────────────
+// DOCUMENT CHUNK — text + vector per tenant
+// Vector column uses pgvector's native type.
+// Stored via raw SQL; read via Prisma + raw SQL.
+// ─────────────────────────────────────────────
+model DocumentChunk {
+  id         String   @id @default(uuid())
+  content    String   // Raw text of chunk
+  chunkIndex Int      // Position in document
+  startChar  Int      // Character offset start
+  endChar    Int      // Character offset end
+  createdAt  DateTime @default(now())
+
+  // Tenant isolation — duplicated here for fast filtering
+  // CRITICAL: every vector search must filter on this column
+  tenantId String
+
+  // Document relation
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  // NOTE: The `embedding` column (vector(768)) is added via raw SQL migration
+  // because Prisma does not natively map pgvector types.
+  // See: prisma/migrations/001_add_vector_column.sql
+
+  @@index([tenantId])
+  @@index([tenantId, documentId])
+  @@map("document_chunks")
+}
